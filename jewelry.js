@@ -1,0 +1,187 @@
+// 주얼리 3D 모델. 좌표계: Z = 손가락/팔 방향, +Y = 손등 쪽, 안쪽 반지름 = 1
+import * as T from './vendor/three.module.min.js';
+
+export const METALS = { yellow: ['옐로 골드', '#f8cf7c'], rose: ['로즈 골드', '#f0b299'], white: ['화이트 골드', '#e6e6ea'] };
+// absorb: 보석 안을 지나는 빛이 흡수되는 정도(R,G,B)
+export const STONES = {
+  diamond: ['다이아몬드', '#f4f8ff', [.02, .01, 0]], sapphire: ['사파이어', '#2f55d8', [1.9, 1.15, .1]],
+  emerald: ['에메랄드', '#1c9c62', [1.9, .15, 1.05]], ruby: ['루비', '#d81e46', [.1, 2.1, 1.4]] };
+
+export const metalMat = new T.MeshStandardMaterial({ metalness: 1, roughness: .16 });
+const darkMat = metalMat.clone(); // 홈·각인용
+const mk = c => new T.MeshStandardMaterial({ metalness: 1, roughness: .16, color: c });
+const fixed = { yellow: mk(METALS.yellow[1]), rose: mk(METALS.rose[1]), white: mk(METALS.white[1]), brown: mk('#6b4433'), steel: mk('#c9cdd3') }; // 금속 선택과 무관한 색
+export const INLAYS = { pearl: ['자개', '#f4eee6'], onyx: ['오닉스', '#121214'], malachite: ['말라카이트', '#0f7a55'], carnelian: ['카닐리언', '#b3361c'] };
+const inlayMat = new T.MeshPhysicalMaterial({ roughness: .3, clearcoat: 1, clearcoatRoughness: .08 });
+export const setInlay = k => { inlayMat.color.set(INLAYS[k][1]); inlayMat.iridescence = k === 'pearl' ? .7 : 0; };
+const absorb = { value: new T.Vector3() }, clear = { value: new T.Vector3(...STONES.diamond[2]) };
+export const setMetal = k => { metalMat.color.set(METALS[k][1]); darkMat.color.set(METALS[k][1]).multiplyScalar(.3); };
+export const setStone = k => absorb.value.set(...STONES[k][2]);
+
+// ---- 보석: 면(plane) 목록 하나로 형상과 내부 굴절을 모두 계산한다
+const pl = (tilt, az, r, y) => { // 수평에서 tilt만큼 기운 면. 반지름 r, 높이 y를 지난다
+  const n = new T.Vector3(Math.sin(tilt) * Math.sin(az), Math.cos(tilt), Math.sin(tilt) * Math.cos(az));
+  return new T.Vector4(n.x, n.y, n.z, r * Math.sin(tilt) + y * Math.cos(tilt));
+};
+const D = Math.PI / 180;
+function brilliant(full) {
+  const p = [new T.Vector4(0, 1, 0, .34)], ring = (n, o, t, r, y) => { for (let i = 0; i < n; i++) p.push(pl(t * D, (i + o) * 2 * Math.PI / n, r, y)); };
+  ring(8, 0, 34, 1, .04); ring(8, 0, 139, 1, -.04);
+  if (full) { ring(8, .5, 23, .74, .25); ring(16, .5, 41, 1, .035); ring(16, .5, 137, 1, -.03); ring(16, .5, 90, .985, 0); }
+  else { ring(8, .5, 40, .98, .04); ring(8, .5, 90, .97, 0); }
+  return p;
+}
+function hull(planes) {
+  const pos = [], nor = [], n = planes.map(p => new T.Vector3(p.x, p.y, p.z)), V = n.map(() => []), c = new T.Vector3(), a = new T.Vector3(), b = new T.Vector3();
+  for (let i = 0; i < n.length; i++) for (let j = i + 1; j < n.length; j++) { a.crossVectors(n[i], n[j]);
+    for (let k = j + 1; k < n.length; k++) {
+      const det = a.dot(n[k]); if (Math.abs(det) < 1e-5) continue;
+      c.copy(a).multiplyScalar(planes[k].w).addScaledVector(b.crossVectors(n[j], n[k]), planes[i].w).addScaledVector(b.crossVectors(n[k], n[i]), planes[j].w).divideScalar(det);
+      if (planes.every((p, q) => n[q].dot(c) <= p.w + 1e-5)) for (const q of [i, j, k]) if (!V[q].some(v => v.distanceToSquared(c) < 1e-8)) V[q].push(c.clone());
+    } }
+  V.forEach((v, i) => { if (v.length < 3) return;
+    const m = v.reduce((s, x) => s.add(x), new T.Vector3()).divideScalar(v.length), u = v[0].clone().sub(m).normalize(), w = n[i].clone().cross(u);
+    v.sort((x, y) => { const f = q => Math.atan2(a.copy(q).sub(m).dot(w), a.dot(u)); return f(x) - f(y); });
+    for (let k = 1; k < v.length - 1; k++) for (const q of [v[0], v[k], v[k + 1]]) { pos.push(q.x, q.y, q.z); nor.push(n[i].x, n[i].y, n[i].z); } });
+  const g = new T.BufferGeometry();
+  g.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new T.Float32BufferAttribute(nor, 3));
+  return g;
+}
+const gemMat = (planes, col) => new T.ShaderMaterial({ uniforms: { P: { value: planes }, A: col }, defines: { N: planes.length },
+  vertexShader: `varying vec3 vP,vN;varying mat3 vR;void main(){mat4 m=modelMatrix*instanceMatrix;
+    vR=mat3(normalize(m[0].xyz),normalize(m[1].xyz),normalize(m[2].xyz));vP=position;vN=normal;gl_Position=projectionMatrix*viewMatrix*m*vec4(position,1.);}`,
+  fragmentShader: `uniform vec4 P[N];uniform vec3 A;varying vec3 vP,vN;varying mat3 vR;
+    float box(vec3 d,vec3 l,float c,float s){return smoothstep(c,c+s,dot(d,normalize(l)));}
+    float studio(vec3 d){float v=.10+.35*max(d.y,0.)+.12*max(d.z,0.);
+      v+=3.2*box(d,vec3(-.5,.8,.5),.90,.05)+2.4*box(d,vec3(.8,.3,.5),.93,.04)+3.6*box(d,vec3(.1,.5,.9),.965,.02)
+        +1.5*box(d,vec3(-.8,-.2,.6),.92,.05)+1.8*box(d,vec3(.3,-.6,.7),.95,.03)+1.4*box(d,vec3(0.,1.,-.2),.9,.06);return v;}
+    void main(){vec3 n=normalize(vN),v=vec3(0,0,-1)*vR,d=refract(v,n,1./2.4),p=vP,c=vec3(0);float w=1.,L=0.;
+      float f=.17+.83*pow(1.-max(dot(-v,n),0.),5.);vec3 spec=vec3(f*studio(vR*reflect(v,n)));
+      for(int b=0;b<5;b++){float t=1e9;vec3 q=vec3(0,1,0);
+        for(int i=0;i<N;i++){float e=dot(P[i].xyz,d);if(e>1e-4){float s=(P[i].w-dot(P[i].xyz,p))/e;if(s<t){t=s;q=P[i].xyz;}}}
+        t=max(t,0.);p+=d*t;L+=t;vec3 o=refract(d,-q,2.4);
+        if(dot(o,o)>0.){float g=.17+.83*pow(1.-max(dot(o,q),0.),5.);
+          c+=w*(1.-g)*vec3(studio(vR*normalize(o-q*.05)),studio(vR*o),studio(vR*normalize(o+q*.05)))*exp(-A*L);w*=g;}
+        d=reflect(d,-q);}
+      c+=w*.5*exp(-A*L);
+      gl_FragColor=vec4((c*(1.-f)+spec)*.95,1.);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }` });
+const cuts = {}, cut = k => cuts[k] ??= (p => ({ p, g: hull(p) }))(brilliant(k === 'full'));
+// list: [위치, 바깥 방향, 크기, (선택)기준축]
+function gems(kind, list, col = absorb) {
+  const { p, g } = cut(kind), m = new T.InstancedMesh(g, gemMat(p, col), list.length), M = new T.Matrix4();
+  list.forEach(([pos, up, s], i) => { const z = new T.Vector3(0, 0, 1), y = up.clone().normalize(), x = y.clone().cross(z).normalize(); z.crossVectors(x, y);
+    m.setMatrixAt(i, M.makeBasis(x.multiplyScalar(s), y.multiplyScalar(s), z.multiplyScalar(s)).setPosition(pos)); });
+  m.frustumCulled = false; return m;
+}
+// ---- 금속
+const V = (x, y, z = 0) => new T.Vector3(x, y, z);
+const at = (t, b = 1) => { const n = V(Math.sin(t) * b, Math.cos(t)).normalize(); return { p: V(Math.sin(t), b * Math.cos(t)), n }; };
+function sweep(sec, { b = 1, from = 0, to = 2 * Math.PI, exp = 2.6, mat = metalMat, seg = 180, K = 28, bump } = {}) {
+  const pos = [], idx = [], open = Math.abs(to - from - 2 * Math.PI) > .01, S = open ? seg + 1 : seg;
+  for (let i = 0; i < S; i++) { const t = from + (to - from) * i / seg, { p, n } = at(t, b), { w, h, r = 0, z = 0 } = sec(t);
+    for (let k = 0; k < K; k++) { const a = k / K * 2 * Math.PI, f = x => Math.sign(x) * Math.abs(x) ** (2 / exp); let u = f(Math.sin(a)), q = w / 2 * f(Math.cos(a));
+      if (bump) { const top = K * .8, c = k < top ? 1 - 2 * k / top : -1 + 2 * (k - top) / (K - top); q = w / 2 * c; u = (k < top ? 1 : -1) * (1 - Math.abs(c) ** exp) ** (1 / exp); } // 무늬가 있는 윗면은 촘촘하고 고르게
+      const o = r + h / 2 * (1 + u) + (bump && u > .5 ? bump(t, q) : 0);
+      pos.push(p.x + n.x * o, p.y + n.y * o, z + q); } }
+  for (let i = 0; i < seg; i++) for (let k = 0; k < K; k++) { const j = (i + 1) % S, l = (k + 1) % K, A = i * K + k, B = j * K + k, C = j * K + l, E = i * K + l; idx.push(A, E, B, B, E, C); }
+  const g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
+  return new T.Mesh(g, mat);
+}
+const tube = (pts, r, mat = metalMat, closed = false, n = 12) => new T.Mesh(new T.TubeGeometry(new T.CatmullRomCurve3(pts, closed), n, r, 10, closed), mat);
+const ball = (p, r, mat = metalMat) => { const m = new T.Mesh(new T.SphereGeometry(r, 20, 14), mat); m.position.copy(p); return m; };
+const G = (...a) => { const g = new T.Group(); a.forEach(x => g.add(x)); return g; };
+// 타원 둘레를 같은 간격으로 나눈 각도
+function even(n, b, r = 0) { const c = [0], M = 720; let q = null;
+  for (let i = 0; i <= M; i++) { const { p, n: o } = at(i / M * 2 * Math.PI, b); p.addScaledVector(o, r); if (q) c.push(c.at(-1) + p.distanceTo(q)); q = p; }
+  return { len: c.at(-1), t: Array.from({ length: n }, (_, k) => { const s = k / n * c.at(-1); let i = c.findIndex(x => x > s); return (i - 1 + (s - c[i - 1]) / (c[i] - c[i - 1])) / M * 2 * Math.PI; }) }; }
+const line = (ts, b, r, s) => ts.map(t => { const { p, n } = at(t, b); return [p.addScaledVector(n, r), n, s]; });
+const B = .74; // 손목 단면의 두께/너비 비율
+
+// 부품을 둘레의 각도 t, 높이 r, 폭 방향 z에 세운다 (부품의 +Y가 바깥쪽)
+const basis = (t, b, r, z = 0, rot = 0) => { const { p, n } = at(t, b), x = V(n.y, -n.x); p.addScaledVector(n, r).setZ(z); return new T.Matrix4().makeBasis(x, n, V(0, 0, 1)).setPosition(p).multiply(new T.Matrix4().makeRotationY(rot)); };
+const put = (geo, spots, mat = metalMat) => { const m = new T.InstancedMesh(geo, mat, spots.length); spots.forEach((q, i) => m.setMatrixAt(i, q)); m.frustumCulled = false; return m; };
+const dot = (s, k = 1) => new T.SphereGeometry(s, 16, 10).scale(1, k, 1);
+const half = ts => ts.map((x, i) => (x + (ts[i + 1] ?? 2 * Math.PI)) / 2);
+const PI = Math.PI;
+
+function love(b, w, h, n, r) { const { t } = even(n, b, h), s = t.map(x => x + PI / n), rot = i => .5 + i * 1.1;
+  return G(sweep(() => ({ w, h }), { b, exp: 7 }), put(new T.TorusGeometry(r, r * .1, 8, 32).rotateX(PI / 2), s.map(x => basis(x, b, h)), darkMat), put(new T.CylinderGeometry(r * .94, r, r * .12, 32), s.map(x => basis(x, b, h + r * .02))),
+    put(new T.BoxGeometry(r * 1.75, r * .06, r * .24), s.map((x, i) => basis(x, b, h + r * .075, 0, rot(i))), darkMat)); }
+function clash(b, w, h, n) { const { t } = even(n, b, h), k = even(n, b, h).len / n, z = w * .36;
+  return G(sweep(() => ({ w: w * .8, h }), { b, exp: 5 }), put(new T.ConeGeometry(k * .62, k * .55, 4).rotateY(PI / 4), t.map(x => basis(x, b, h + k * .2))),
+    put(dot(k * .4), half(t).flatMap(x => [basis(x, b, h * .75, z), basis(x, b, h * .75, -z)])), sweep(() => ({ w: h * .5, h: h * .7, z: w * .5 }), { b, exp: 2 }), sweep(() => ({ w: h * .5, h: h * .7, z: -w * .5 }), { b, exp: 2 })); }
+function nail(b, d, over) { const a = -over, e = 2 * PI + over, zf = t => ((t - a) / (e - a) - .5) * d * 1.7, end = (g, t, mat) => { const m = new T.Mesh(g, mat ?? metalMat); m.applyMatrix4(basis(t, b, d / 2, zf(t))); return m; };
+  const cone = new T.ConeGeometry(d * .5, d * 2.1, 4).rotateY(PI / 4).rotateZ(PI / 2).translate(-d, 0, 0), head = new T.CylinderGeometry(d * .95, d * .85, d * .32, 32).rotateZ(-PI / 2), g = G(sweep(t => ({ w: d, h: d, z: zf(t) }), { b, from: a, to: e, exp: 2 }), end(cone, a), end(head, e));
+  for (let i = 1; i < 5; i++) g.add(end(new T.TorusGeometry(d * .5, d * .045, 8, 28).rotateY(PI / 2), e - i * d * .3)); return g; }
+function wire(b, d, bar, e) { const g = G(sweep(() => ({ w: d, h: d }), { b, from: e, to: 2 * PI - e, exp: 2.4 })); // 양 끝이 T자로 끝나는 열린 밴드
+  for (const s of [1, -1]) { const m = new T.Mesh(new T.CapsuleGeometry(d * .5, bar, 6, 16).rotateX(PI / 2)); m.material = metalMat; m.applyMatrix4(basis(s * e, b, d / 2)); g.add(m); } return g; }
+function quilt(b, w, h, n) { const c = w / 1.55, gr = x => { const q = x - Math.round(x); return Math.exp(-((q / .085) ** 2)); };
+  return sweep(() => ({ w, h }), { b, exp: 4.5, K: 96, seg: 720, bump: (t, z) => { const u = t * n / (2 * PI), v = z / c; return -h * .42 * Math.min(1, gr(u + v) + gr(u - v)); } }); }
+function hive(b, h, n) { const { t, len } = even(n, b, h), k = len / n, g = new T.CylinderGeometry(k * .4, k * .54, k * .3, 6), z = k * .87;
+  return G(sweep(() => ({ w: k * 2.5, h }), { b, exp: 5, mat: darkMat }), put(g, [...t.map(x => basis(x, b, h)), ...half(t).flatMap(x => [basis(x, b, h, z), basis(x, b, h, -z)])])); }
+function viper(b, w, h, over, n) { const a = -over, e = 2 * PI + over, f = t => (t - a) / (e - a), zf = t => (f(t) - .5) * w * 2.1; // 비늘이 이어지며 머리와 꼬리가 엇갈린다
+  const tap = u => Math.min(1, .3 + u * 7) * Math.min(1, .25 + (1 - u) * 14) * (1 + .3 * Math.exp(-(((u - .94) / .035) ** 2)));
+  const g = G(sweep(t => { const q = Math.abs(Math.sin(f(t) * n * PI)) ** .55; return { w: w * tap(f(t)) * (.72 + .28 * q), h: h * (.55 + .45 * q), z: zf(t) }; }, { b, from: a, to: e, exp: 2.6, seg: 900 })), L = [];
+  for (let i = 0; i < n; i++) { const u = (i + .5) / n, t = a + u * (e - a); if (u < .16 || u > .84) for (const k of [-.22, .22]) { const { p, n: o } = at(t, b); L.push([p.addScaledVector(o, h * .98).setZ(zf(t) + k * w * tap(u)), o, w * .13 * tap(u)]); } }
+  return g.add(gems('small', L)); }
+const clover = (() => { const P = [], q = .5; for (let i = 0; i < 120; i++) { const a = i / 120 * 2 * PI; let r = 0; for (let k = 0; k < 4; k++) { const c = Math.cos(a - k * PI / 2 - PI / 4) * .56, d = q * q - .56 * .56 + c * c; if (d > 0) r = Math.max(r, c + Math.sqrt(d)); } P.push(new T.Vector2(Math.sin(a) * r, Math.cos(a) * r)); } return P; })();
+function alhambra() { const s = .25, r = .06, g = G(), c = [0, 1, 2, 3, 4].map(i => i * 2 * PI / 5), O = [], half5 = .27; // 네잎 모티브 5개
+  const face = new T.ExtrudeGeometry(new T.Shape(clover), { depth: .12, bevelEnabled: false, curveSegments: 4 }).rotateX(-PI / 2).scale(s * .86, s * .72, s * .86).translate(0, .004, 0), back = new T.ExtrudeGeometry(new T.Shape(clover), { depth: .1, bevelEnabled: false }).rotateX(-PI / 2).scale(s, s * .6, s);
+  const M = c.map(t => basis(t, B, r, 0, PI / 4)); let L = 0; const beadsAt = [], tmp = new T.Matrix4(); clover.forEach((p, i) => { if (i % 3 === 0) beadsAt.push(V(p.x * s * .95, s * .07, p.y * s * .95)); });
+  for (const m of M) for (const q of beadsAt) O.push(m.clone().multiply(tmp.makeTranslation(q.x, q.y, q.z)));
+  const lk = even(74, B, r).t.filter(t => c.every(x => Math.abs(Math.atan2(Math.sin(t - x), Math.cos(t - x))) > half5 * (Math.abs(Math.cos(x)) < .5 ? 1.25 : .95)));
+  return g.add(put(back, M), put(face, M, inlayMat), put(dot(.017), O), put(new T.TorusGeometry(.026, .008, 8, 18).scale(1.35, 1, 1), lk.map((t, i) => basis(t, B, r).multiply(tmp.makeRotationX(i % 2 ? .8 : -.8))))); }
+function links(n, r, geo, tilt) { const { t, len } = even(n, B, r), Q = new T.Matrix4(); return put(geo(len / n), t.map((a, i) => basis(a, B, r).multiply(Q.makeRotationX(i % 2 ? tilt : PI - tilt)))); }
+const oval = (L, w, d) => { const c = []; for (let i = 0; i < 40; i++) { const a = i / 40 * 2 * PI, f = Math.max(0, L / 2 + d - w); c.push(V(Math.cos(a) * w + Math.sign(Math.cos(a)) * f, Math.sin(a) * w)); } return new T.CatmullRomCurve3(c, true); };
+
+// [브랜드, 이름, 재료('gem'|'inlay'|''), 모델]
+export const RINGS = {
+  love: ['cartier', '러브', '', () => love(1, .6, .15, 7, .17)],
+  clash: ['cartier', '클래쉬', '', () => clash(1, .66, .12, 22)],
+  clou: ['cartier', '저스트 앵 끌루', '', () => nail(1, .2, .34)],
+  trinity: ['cartier', '트리니티', '', () => G(...['rose', 'white', 'yellow'].map((k, i) => { const m = sweep(() => ({ w: .3, h: .13 }), { exp: 2.1, mat: fixed[k] }), a = i * 2 * PI / 3 + .4; m.quaternion.setFromAxisAngle(V(Math.cos(a), Math.sin(a)), .17); m.scale.setScalar(1.03); return m; }))],
+  perlee: ['vca', '뻬를리', 'gem', () => { const { t } = even(44, 1, .06), s = even(27, 1, .12), z = .21; return G(sweep(() => ({ w: .4, h: .1 }), { exp: 5 }), put(dot(.078), t.flatMap(x => [basis(x, 1, .07, z), basis(x, 1, .07, -z)])), gems('small', line(s.t, 1, .13, .118))); }],
+  setting: ['tiffany', '티파니 세팅', 'gem', () => { const y = 1.37, r = .37, g = G(sweep(t => ({ w: .15 + .05 * (1 - Math.cos(t)) / 2, h: .12 })), gems('full', [[V(0, y), V(0, 1), r]]));
+    for (let i = 0; i < 6; i++) { const a = i * PI / 3 + .52, q = (k, h) => V(Math.sin(a) * k, h, Math.cos(a) * k); g.add(tube([q(.07, 1.06), q(.24, 1.2), q(.375, y - .02), q(.355, y + .07)], .026), ball(q(.345, y + .075), .034)); }
+    const h = new T.Mesh(new T.TorusGeometry(.22, .02, 8, 40), metalMat); h.rotation.x = PI / 2; h.position.y = 1.19; return g.add(h); }],
+  twire: ['tiffany', 'T 와이어', '', () => wire(1, .15, .62, .24)],
+  bzero: ['bulgari', '비제로원', '', () => G(sweep(() => ({ w: .9, h: .08 })), ...[-.52, .52].map(z => sweep(() => ({ w: .16, h: .24, z }), { exp: 7 })), ...[-.27, 0, .27].map(z => sweep(t => ({ w: .24, h: .12, r: .07, z: z + .0 }), { exp: 2 })))],
+  viper: ['bulgari', '세르펜티 바이퍼', 'gem', () => viper(1, .42, .15, .55, 23)],
+  quatre: ['boucheron', '콰트로 클래식', 'gem', () => { const w = .24, z = i => (i - 1.5) * .245, n = 26, c = even(30, 1, .14), k = c.len / 30;
+    return G(sweep(() => ({ w, h: .15, z: z(0) }), { exp: 5, mat: fixed.brown, seg: 900, bump: t => -.03 * (.5 + .5 * Math.cos(t * 60)) }), sweep(() => ({ w, h: .1, z: z(1) }), { exp: 5, mat: fixed.white }), gems('small', line(even(n, 1, .14).t, 1, .14, .118).map(l => (l[0].z = z(1), l))),
+      sweep(() => ({ w, h: .1, z: z(2) }), { exp: 5, mat: fixed.yellow }), put(new T.ConeGeometry(k * .7, .1, 4).rotateY(PI / 4), c.t.map(x => basis(x, 1, .13, z(2))), fixed.yellow), ...[-.06, .06].map(q => sweep(() => ({ w: .13, h: .16, z: z(3) + q }), { exp: 2, mat: fixed.rose }))); }],
+  crush: ['chanel', '코코 크러쉬', '', () => quilt(1, .62, .17, 13)],
+  bee: ['chaumet', '비 드 쇼메', '', () => hive(1, .1, 25)],
+  josephine: ['chaumet', '조세핀 아그레뜨', 'gem', () => { const zf = t => { const d = Math.abs(Math.atan2(Math.sin(t), Math.cos(t))); return .5 * Math.max(0, 1 - Math.sqrt(d * d + .004) / .75); }, ts = Array.from({ length: 15 }, (_, i) => (i - 7) * .115).filter(t => Math.abs(t) > .02);
+    const L = ts.map(t => { const { p, n } = at(t); return [p.addScaledVector(n, .135).setZ(zf(t)), n, .068]; }), s = V(0, 1.24, .12), g = G(sweep(t => ({ w: .15, h: .12, z: zf(t) }), { seg: 360 }), gems('small', L, clear), gems('full', [[s, V(0, 1), .27]]));
+    for (let i = 0; i < 4; i++) { const a = i * PI / 2 + PI / 4, q = (k, h) => V(Math.sin(a) * k, h, s.z + Math.cos(a) * k); g.add(tube([q(.1, 1.02), q(.2, 1.12), q(.275, 1.23), q(.255, 1.29)], .02)); } return g; }],
+};
+export const BRACES = {
+  love: ['cartier', '러브', '', () => love(B, .2, .055, 10, .062)],
+  clash: ['cartier', '클래쉬', '', () => clash(B, .21, .045, 58)],
+  clou: ['cartier', '저스트 앵 끌루', '', () => nail(B, .115, .2)],
+  alhambra: ['vca', '빈티지 알함브라', 'inlay', alhambra],
+  perlee: ['vca', '뻬를리', 'gem', () => { const { t } = even(100, B, .03), s = even(62, B, .05), z = .075; return G(sweep(() => ({ w: .14, h: .045 }), { b: B, exp: 5 }), put(dot(.029), t.flatMap(x => [basis(x, B, .032, z), basis(x, B, .032, -z)])), gems('small', line(s.t, B, .058, .043))); }],
+  hardwear: ['tiffany', '하드웨어 링크', '', () => links(20, .08, L => new T.TubeGeometry(oval(L * .92, .075, .028), 64, .027, 12, true), .7)],
+  twire: ['tiffany', 'T 와이어', '', () => wire(B, .06, .24, .16)],
+  viper: ['bulgari', '세르펜티 바이퍼', 'gem', () => viper(B, .2, .075, .3, 37)],
+  ancre: ['hermes', '샹당크르', '', () => { const g = links(17, .09, L => new T.TubeGeometry(oval(L * .95, .095, .02), 64, .022, 12, true), .55), bar = links(17, .09, () => new T.CylinderGeometry(.017, .017, .18, 12), .55); return G(g, bar); }],
+  force: ['fred', '포스텐', '', () => { const g = G(), n = 300; for (let k = 0; k < 6; k++) { const P = []; for (let i = 0; i < n; i++) { const t = .2 + (2 * PI - .4) * i / (n - 1), a = 34 * t + k * PI / 3, { p, n: o } = at(t, B); P.push(p.addScaledVector(o, .06 + .03 * Math.cos(a)).setZ(.03 * Math.sin(a))); } g.add(tube(P, .0175, fixed.steel, false, 700)); }
+    const u = new T.Mesh(new T.TubeGeometry(oval(.36, .1, .03), 80, .03, 14, true).rotateX(PI / 2), metalMat); u.applyMatrix4(basis(0, B, .07)); g.add(u);
+    for (const s of [1, -1]) { const m = new T.Mesh(new T.CapsuleGeometry(.032, .2, 6, 14).rotateX(PI / 2), metalMat); m.applyMatrix4(basis(s * .2, B, .065)); g.add(m); } return g; }],
+  crush: ['chanel', '코코 크러쉬', '', () => quilt(B, .2, .06, 32)],
+  bee: ['chaumet', '비 드 쇼메', '', () => hive(B, .035, 62)],
+};
+export const BRANDS = { all: ['전체'], cartier: ['까르띠에'], vca: ['반클리프 아펠'], tiffany: ['티파니'], bulgari: ['불가리'], boucheron: ['부쉐론'], chanel: ['샤넬'], chaumet: ['쇼메'], hermes: ['에르메스'], fred: ['프레드'] };
+export const WRIST_RATIO = B;
+
+// 스튜디오 조명 환경 (금속 반사용)
+export function studioEnv(renderer) {
+  const s = new T.Scene(), add = (x, y, z, w, h, v) => { const m = new T.Mesh(new T.PlaneGeometry(w, h), new T.MeshBasicMaterial({ color: new T.Color(v, v, v * .97), side: T.DoubleSide })); m.position.set(x, y, z); m.lookAt(0, 0, 0); s.add(m); };
+  s.background = new T.Color(.26, .235, .22);
+  add(-4, 6, 4, 6, 4, 6); add(6, 2, 3, 2, 7, 5); add(0, 3, 7, 5, 1.4, 5); add(-6, -1, 3, 1.2, 6, 3); add(0, -6, 2, 8, 4, .7); add(0, 5, -5, 8, 2, 3); add(2, -3, 7, 2, 1, 1.6);
+  const p = new T.PMREMGenerator(renderer), t = p.fromScene(s, .02).texture; p.dispose(); return t;
+}

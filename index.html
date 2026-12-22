@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>주얼리 AR 피팅</title>
+<meta name="claude:search" content="카메라나 손 사진으로 반지와 브레이슬릿을 가상 착용해 보는 증강현실 피팅 도구. 까르띠에, 반클리프 아펠, 티파니, 불가리 등 브랜드별 유명 제품을 본뜬 모형, 금속, 보석, 착용 손가락을 고르고 크기와 위치를 맞춘 뒤 사진으로 저장한다. 와인색 벨벳 보석함 같은 화면. Jewelry virtual try-on, AR ring and bracelet fitting.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hahmlet:wght@500&family=IBM+Plex+Sans+KR:wght@400;500;600&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#3f0a1c;--deep:#2a0512;--lift:#5a1429;--ink:#ffeeec;--soft:#e3b9ba;--hot:#ffb3a7}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "IBM Plex Sans KR","Apple SD Gothic Neo",sans-serif;display:grid;grid-template-columns:minmax(0,1fr) 380px}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:none}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+[hidden]{display:none!important}
+#stage{position:relative;overflow:hidden;height:100%;background:radial-gradient(circle at 50% 42%,#7a1f3a,#3f0a1c 55%,#2a0512);touch-action:none}
+#view{position:absolute;inset:0}#view.flip{transform:scaleX(-1)}
+#view canvas{position:absolute;inset:0;width:100%;height:100%}
+#top{position:absolute;left:20px;right:20px;top:16px;pointer-events:none}
+h1{font:500 32px/1.1 Hahmlet,serif;margin:0}
+#msg{display:inline-block;margin:10px 0 0;font-size:15px;color:var(--ink)}
+.on #msg{background:rgba(42,5,18,.78);padding:6px 12px;border-radius:8px}.on h1{display:none}
+#bar{position:absolute;left:16px;right:16px;bottom:16px;display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+#bar button,#bar label{min-height:48px;padding:0 20px;border-radius:24px;background:rgba(42,5,18,.82);display:flex;align-items:center;font-weight:500;cursor:pointer}
+#bar .main{background:var(--ink);color:var(--deep);font-weight:600}
+#bar label:focus-within{outline:2px solid var(--ink);outline-offset:2px}
+#file{position:absolute;opacity:0;width:1px;height:1px}
+#panel{overflow-y:auto;padding:20px;display:flex;flex-direction:column;gap:20px}
+.tabs{display:grid;grid-template-columns:1fr 1fr;background:var(--deep);border-radius:12px;padding:4px}
+.tabs button{min-height:44px;border-radius:9px;font-weight:600;color:var(--soft)}
+.tabs [aria-pressed=true]{background:var(--ink);color:var(--deep)}
+#items{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+#items button{background:var(--lift);border-radius:12px;padding:6px 4px 10px;font-size:14px;line-height:1.3;min-height:112px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end}
+#items img{width:100%;aspect-ratio:1;object-fit:contain;flex:none}
+#items small{line-height:1.3}#items [aria-pressed=true] small{color:#7a3546}
+#items [aria-pressed=true]{background:var(--ink);color:var(--deep);font-weight:600}
+h2{font-size:15px;font-weight:600;margin:0 0 8px}
+.row{display:flex;flex-wrap:wrap;gap:6px}
+.row button{min-height:44px;padding:0 13px;border-radius:10px;background:var(--lift);font-size:15px;display:flex;align-items:center;gap:8px}
+.row [aria-pressed=true]{background:var(--ink);color:var(--deep);font-weight:600}
+.row i{width:16px;height:16px;border-radius:50%;flex:none}
+.fit label{display:grid;grid-template-columns:52px 1fr 44px;gap:10px;align-items:center;min-height:44px;font-size:15px}
+.fit output{text-align:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--hot);height:44px;margin:0}
+.hd{display:flex;justify-content:space-between;align-items:center}.hd h2{margin:0}
+.hd button{min-height:44px;color:var(--soft);text-decoration:underline;font-size:14px}
+small{font-size:13px;color:var(--soft)}
+#sect,#note{display:none}
+@media(max-width:760px) and (orientation:portrait){
+html,body{height:100dvh;overflow:hidden;overscroll-behavior:none}
+body{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}
+#panel{padding:8px 0 max(10px,env(safe-area-inset-bottom,0px));gap:6px;overflow:hidden}.tabs{padding:2px}
+.tabs,#sect{margin:0 16px}
+h1{font-size:26px}#top{left:16px;right:16px;top:12px}#msg{margin-top:6px}#note{display:block;margin:2px 0 0;font-size:13px;color:var(--soft)}.on #note{display:none}
+#bar{left:8px;right:8px;bottom:12px;flex-wrap:nowrap}#bar button,#bar label{padding:0 16px;font-size:15px;white-space:nowrap}
+#sect{display:flex}#sect button{flex:1;min-height:44px;font-size:15px;color:var(--soft);border-bottom:2px solid transparent}#sect [aria-pressed=true]{color:var(--ink);font-weight:600;border-color:var(--ink)}
+#panel>section,#panel>#items,#panel>small{display:none}
+#panel section h2{display:none}.hd{justify-content:flex-end;height:26px}.fit label{min-height:42px}
+#panel .row,#panel #items{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding:0 16px;scroll-padding:0 16px;touch-action:pan-x}.row button{flex:none}
+#panel[data-s=goods] #brands{display:block}#panel[data-s=goods] #items{display:flex;height:106px}
+#items button{flex:0 0 92px;min-height:0;font-size:13px;padding:2px 4px 6px}#items img{width:56px}
+#panel[data-s=fingers] #fingers,#panel[data-s=metals] #metals,#panel[data-s=stones] #stones,#panel[data-s=stones] #inlays{display:flex;align-items:center;height:156px}
+#panel[data-s=stones] [hidden]{display:none}
+#panel section>.row{width:100%}#panel[data-s]:not([data-s=goods]) .row button{min-height:52px;padding:0 16px}
+#panel[data-s=fit] #fit{display:block;height:156px;padding:0 16px}
+}
+@media(orientation:landscape) and (max-height:500px){body{grid-template-columns:minmax(0,1fr) 300px}#panel{padding:12px;gap:12px}h1{font-size:24px}#bar button,#bar label{min-height:44px;padding:0 14px;font-size:15px}}
+</style></head><body>
+<main id="stage"><div id="view"><canvas id="bg"></canvas><canvas id="gl"></canvas></div>
+<div id="top"><h1>주얼리 AR 피팅</h1><p id="msg" role="status">드래그하면 돌려볼 수 있어요</p><p id="note">브랜드와 무관한 비공식 모형 · 영상은 기기 안에서만 처리</p></div>
+<div id="bar"><button class="main" id="cam">카메라로 착용</button><label id="fileL"><span id="fileT">손 사진 올리기</span><input id="file" type="file" accept="image/*"></label><button id="swap" hidden>카메라 전환</button><button id="save" hidden>사진 저장</button><button id="stop" hidden>끝내기</button></div></main>
+<aside id="panel">
+<div class="tabs"><button id="t-ring">반지</button><button id="t-brace">브레이슬릿</button></div>
+<div id="sect"><button data-s="goods">제품</button><button data-s="fingers">손가락</button><button data-s="metals">금속</button><button data-s="stones">보석</button><button data-s="fit">맞춤</button></div>
+<section id="brands" aria-label="브랜드"><div class="row"></div></section>
+<div id="items"></div>
+<section id="fingers"><h2>손가락</h2><div class="row"></div></section>
+<section id="metals"><h2>금속</h2><div class="row"></div></section>
+<section id="stones"><h2>보석</h2><div class="row"></div></section>
+<section id="inlays"><h2>모티브 소재</h2><div class="row"></div></section>
+<section class="fit" id="fit"><div class="hd"><h2>맞춤 조절</h2><button id="reset">초기화</button></div>
+<label>크기<input type="range" id="f-size" min="70" max="140"><output></output></label>
+<label>위치<input type="range" id="f-pos" min="-50" max="50"><output></output></label>
+<label>기울기<input type="range" id="f-tilt" min="-45" max="45"><output></output></label></section>
+<small>카메라 영상과 사진은 이 기기 안에서만 처리되며 전송되지 않습니다. 각 브랜드와 무관한 비공식 데모이며, 3D 모형은 제품 특징을 본떠 단순하게 만든 것으로 실제 제품과 다릅니다.</small>
+</aside>
+<script type="module" src="app.js"></script></body></html>
