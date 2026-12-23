@@ -1,5 +1,5 @@
 import * as T from './vendor/three.module.min.js';
-import { RINGS, BRACES, BRANDS, METALS, STONES, INLAYS, WRIST_RATIO, setMetal, setStone, setInlay, setCast, bakeAO, studioEnv, cameraLook } from './jewelry.js';
+import { RINGS, BRACES, BRANDS, METALS, STONES, INLAYS, WRIST_RATIO, setMetal, setStone, setInlay, setCast, bakeAO, studioEnv, cameraLook, room } from './jewelry.js?v=3';
 
 const $ = id => document.getElementById(id), stage = $('stage'), view = $('view'), bg = $('bg'), ctx = bg.getContext('2d');
 const FINGERS = { thumb: ['엄지', 2, 3, 10.3], index: ['검지', 5, 6, 9.2], middle: ['중지', 9, 10, 9.2], ring: ['약지', 13, 14, 8.6], pinky: ['소지', 17, 18, 7.6] }; // [이름, 관절, 관절, 반지름mm]
@@ -11,14 +11,15 @@ try { const o = JSON.parse(localStorage.getItem('jewelryAR') || '{}'), ok = { ta
 
 // ---- 3D 장면. 단위는 원본 영상의 픽셀, 직교 투영
 const R = new T.WebGLRenderer({ canvas: $('gl'), alpha: true, antialias: true, preserveDrawingBuffer: true });
-R.toneMapping = T.NeutralToneMapping;
+R.toneMapping = T.CustomToneMapping;
 const scene = new T.Scene(), cam = new T.OrthographicCamera(-1, 1, 1, -1, .1, 100); scene.environment = studioEnv(R); scene.environmentIntensity = 1.35;
 const occMat = new T.MeshBasicMaterial({ colorWrite: false }), cyl = new T.CylinderGeometry(1, 1, 1, 40, 1).rotateX(Math.PI / 2);
 const shMat = new T.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: { s: { value: .2 } },
   vertexShader: 'varying float z;void main(){z=position.z;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
   fragmentShader: 'varying float z;uniform float s;void main(){float q=z/s;gl_FragColor=vec4(.10,.025,.012,.34*exp(-q*q)+.4*exp(-q*q*7.));gl_FragColor.a*=1.-smoothstep(.22,.5,abs(z));}' });
 const open = new T.CylinderGeometry(1, 1, 1, 40, 1, true).rotateX(Math.PI / 2);
-const post = cameraLook(R), draw = () => post(scene, cam, mode === 'live' ? .035 : 0);
+const post = cameraLook(R), level = [0, 1], draw = () => mode === 'live' ? post(scene, cam, .035, ...level) : post(scene, cam, 0);
+const tiny = document.createElement('canvas').getContext('2d', { willReadFrequently: true }); tiny.canvas.width = tiny.canvas.height = 24; room.tex.value = new T.CanvasTexture(tiny.canvas); room.tex.value.colorSpace = T.SRGBColorSpace;
 function rig(ratio, sh) { // 착용 부위 하나: 제품 + 가림 원통 + 접촉 그림자
   const g = new T.Group(), item = new T.Group(), o = new T.Mesh(cyl, occMat), s = new T.Mesh(open, shMat.clone());
   o.scale.set(.965, ratio * .965, 3); o.renderOrder = -2; s.scale.set(.972, ratio * .972, 1.4); s.material.uniforms.s.value = sh; s.renderOrder = -1;
@@ -45,8 +46,8 @@ for (const [k, L] of [['ring', RINGS], ['brace', BRACES]]) for (const id in L) q
 let mode = 'idle', src = null, W = 1, H = 1, stream = null, facing = 'environment', tracker = null, running = '', epoch = 0, lms = null;
 let cw = 0, ch = 0, spin = { x: .5, y: -.42, drag: null, auto: !matchMedia('(prefers-reduced-motion:reduce)').matches };
 const say = t => { if ($('msg').textContent !== t) $('msg').textContent = t; };
-let setMode = m => { mode = m; stage.classList.toggle('on', m !== 'idle'); view.classList.toggle('flip', m === 'live' && facing === 'user');
-  $('cam').hidden = m === 'live'; $('swap').hidden = m !== 'live'; $('stop').hidden = m === 'idle'; $('save').hidden = m === 'idle' || !downloads; wrist = digit = null;
+let setMode = m => { room.mix.value = 0; mode = m; stage.classList.toggle('on', m !== 'idle'); view.classList.toggle('flip', m === 'live' && facing === 'user');
+  $('cam').hidden = m === 'live'; $('swap').hidden = m !== 'live'; $('stop').hidden = m === 'idle'; $('save').hidden = m === 'idle' || !downloads; wrist = digit = arm = null;
   if (m === 'idle') say('드래그하면 돌려볼 수 있어요'); lms = null; seen = 0; dirty = true; };
 let downloads = null, seen = 0, dirty = true;
 window.claude?.use?.('downloads').then(d => { downloads = d; $('save').hidden = mode === 'idle' || !d; }).catch(() => {});
@@ -105,41 +106,60 @@ function seat(rg, pos, axis, up, r, tilt) {
 }
 const D = Math.PI / 180;
 // 손목·손가락을 가로지르는 띠의 색을 읽어 피부 경계를 찾는다. 결과는 mm 단위 {c: 중심 치우침, w: 너비}
-const st = document.createElement('canvas').getContext('2d', { willReadFrequently: true }), SN = 120; st.canvas.width = SN; st.canvas.height = 3; let wrist = null, digit = null, digitOf = '';
-const WRIST = { u: 1, lo: 12, hi: 50, w: [46, 72], d: 34 }, DIGIT = { u: .35, lo: 14, hi: 42, w: [38, 66], d: 24 }; // u = 띠 1px의 mm, 나머지는 px
-function measure(pos, ax, lat, mm, o) {
-  const l = Math.hypot(lat.x, lat.y), a = Math.hypot(ax.x, ax.y); if (l < lat.length() * .75 || a < .75) return null;
-  let ux = -ax.y / a, uy = ax.x / a; if (ux * lat.x + uy * lat.y < 0) ux = -ux, uy = -uy; // 새끼손가락 쪽이 +
-  if (pos.x < 0 || pos.x > W || pos.y > 0 || pos.y < -H) return null;
-  st.setTransform(1, 0, 0, 1, 0, 0); st.clearRect(0, 0, SN, 3); mm *= o.u; const e = [ux * mm, -uy * mm], f = [-e[1] * 2, e[0] * 2]; // 띠 1px = 1mm
-  st.setTransform(new DOMMatrix([e[0], e[1], f[0], f[1], pos.x, -pos.y]).inverse().multiplySelf(new DOMMatrix())); const m = st.getTransform(); st.setTransform(new DOMMatrix([1, 0, 0, 1, SN / 2, 1.5]).multiply(m)); st.drawImage(src, 0, 0, W, H);
+const SN = 120, small = document.createElement('canvas').getContext('2d', { willReadFrequently: true }); let shot = null, wrist = null, arm = null, digit = null, digitOf = '';
+const WRIST = { u: 1, lo: 12, hi: 50, w: [36, 74], d: 34 }, DIGIT = { u: .35, lo: 14, hi: 42, w: [38, 66], d: 24 }; // u = 띠 1px의 mm, 나머지는 px
+function grab() { const k = Math.min(1, 720 / Math.max(W, H)), w = Math.round(W * k), h = Math.round(H * k), c = small.canvas; if (c.width !== w || c.height !== h) { c.width = w; c.height = h; } small.drawImage(src, 0, 0, w, h); shot = { d: small.getImageData(0, 0, w, h).data, w, h, k };
+  tiny.imageSmoothingQuality = 'high'; tiny.globalAlpha = room.mix.value ? .35 : 1; tiny.drawImage(c, 0, 0, 24, 24); room.tex.value.needsUpdate = true; room.size.value.set(W, H); room.mix.value = 1;
+  const t = tiny.getImageData(0, 0, 24, 24).data, L = [], lin = [0, 0, 0]; for (let i = 0; i < t.length; i += 4) { L.push((t[i] * .3 + t[i + 1] * .59 + t[i + 2] * .11) / 255); for (let j = 0; j < 3; j++) lin[j] += (t[i + j] / 255) ** 2.2 / 576; }
+  const g = lin[0] * .3 + lin[1] * .59 + lin[2] * .11; room.avg.value.set(g, g, g); L.sort((a, b) => a - b); // 영상의 가장 어두운·밝은 정도에 금속의 명암을 맞춘다
+  level[0] += (Math.min(.09, L[28] * .25) - level[0]) * .2; level[1] += (Math.min(1, Math.max(.8, L[560] * .3 + .72)) - level[1]) * .2; }
+const side = ax => { const a = Math.hypot(ax.x, ax.y) || 1; return [-ax.y / a, ax.x / a]; }; // 축에 수직인 화면 방향
+const slide = (pos, ax, d) => { const [x, y] = side(ax); pos.x += x * d; pos.y += y * d; };
+const strip = new Float32Array(SN * 4);
+function measure(pos, ax, mm, o) {
+  if (!shot || Math.hypot(ax.x, ax.y) < .5 * ax.length() || pos.x < 0 || pos.x > W || pos.y > 0 || pos.y < -H) return null;
+  const [ux, uy] = side(ax), { d, w: sw, h: sh, k } = shot, C = SN / 2, u = mm * o.u; strip.fill(0);
+  for (let i = 0; i < SN; i++) for (let j = -1; j <= 1; j++) { const x = (pos.x + ux * (i - C) * u + uy * j * u * 1.5) * k | 0, y = -(pos.y + uy * (i - C) * u - ux * j * u * 1.5) * k | 0; if (x < 0 || y < 0 || x >= sw || y >= sh) continue; const q = (y * sw + x) * 4; for (let c = 0; c < 3; c++) strip[i * 4 + c] += d[q + c] / 3; strip[i * 4 + 3] += 85; }
   // 양쪽에서 색이 가장 급하게 바뀌는 곳의 짝을 고른다. 피부의 완만한 음영에는 속지 않는다
-  const d = st.getImageData(0, 1, SN, 1).data, avg = (i, c) => (d[i * 4 + c] + d[i * 4 + 4 + c] + d[i * 4 + 8 + c]) / 3, C = SN / 2;
-  const jump = (i, s) => { const o = s > 0 ? [i - 4, i + 1] : [i + 2, i - 3]; if (d[o[1] * 4 + 7] < 200) return .3; const A = [0, 1, 2].map(c => avg(o[0], c) + 4), B = [0, 1, 2].map(c => avg(o[1], c) + 4), x = A[0] + A[1] + A[2], y = B[0] + B[1] + B[2];
+  const avg = (i, c) => (strip[i * 4 + c] + strip[i * 4 + 4 + c] + strip[i * 4 + 8 + c]) / 3 + 4;
+  const jump = (i, s) => { const a = s > 0 ? i - 4 : i + 2, b = s > 0 ? i + 1 : i - 3; if (strip[b * 4 + 7] < 200) return 0; const A = [0, 1, 2].map(c => avg(a, c)), B = [0, 1, 2].map(c => avg(b, c)), x = A[0] + A[1] + A[2], y = B[0] + B[1] + B[2];
     return Math.min(1, Math.abs(Math.log(x / y))) * .8 + 2 * (Math.abs(A[0] / x - B[0] / y) + Math.abs(A[2] / x - B[2] / y)); };
-  const R = [], N = []; for (let k = o.lo; k < o.hi; k++) { R[k] = jump(C + k, 1); N[k] = jump(C - k, -1); }
+  const R = [], N = []; for (let i = o.lo; i < o.hi; i++) { R[i] = jump(C + i, 1); N[i] = jump(C - i, -1); }
   let best = .13, out = null; for (let p = o.lo; p < o.hi; p++) for (let n = o.lo; n < o.hi; n++) { const w = p + n; if (w < o.w[0] || w > o.w[1] || Math.abs(p - n) > o.d) continue; const q = Math.min(R[p], N[n]) + .15 * Math.max(R[p], N[n]); if (q > best) { best = q; out = { c: (p - n) / 2 * o.u, w: w * o.u }; } }
   return out;
 }
 const ease = (a, q, k) => a ? { c: a.c + (q.c - a.c) * k, w: a.w + (q.w - a.w) * k } : q;
-const shift = (pos, ax, lat, d) => { const a = Math.hypot(ax.x, ax.y) || 1; let ux = -ax.y / a, uy = ax.x / a; if (ux * lat.x + uy * lat.y < 0) ux = -ux, uy = -uy; pos.x += ux * d; pos.y += uy * d; };
+// 손목에서 팔꿈치 쪽으로 걸어 내려가며 팔의 중심을 짚어, 손과 따로 움직이는 팔뚝의 방향을 구한다 (손 방향에서 벗어난 각도)
+function forearm(from, hand, mm) {
+  const base = Math.atan2(-hand.y, -hand.x), flat = Math.hypot(hand.x, hand.y); let a = base + (arm ?? 0), x = from.x, y = from.y; const got = [];
+  for (const step of [12, 13, 13, 13]) { x += Math.cos(a) * step * mm * flat; y += Math.sin(a) * step * mm * flat;
+    const ax = new T.Vector3(-Math.cos(a), -Math.sin(a), 0), p = new T.Vector3(x, y, 0), m = measure(p, ax, mm, WRIST); if (!m || (got.length && Math.abs(m.w - got.at(-1).w) > 13)) break; // 소매를 만나면 멈춘다
+    slide(p, ax, m.c * mm); x = p.x; y = p.y; got.push({ x, y, w: m.w }); if (got.length > 1) { const f = got[0]; a = Math.atan2(y - f.y, x - f.x); } }
+  if (got.length < 3) return null; const f = got[0], l = got.at(-1), t = Math.atan2(l.y - f.y, l.x - f.x) - base, turn = Math.atan2(Math.sin(t), Math.cos(t));
+  return Math.abs(turn) < 1.1 ? turn : null;
+}
 let dirs = {};
 function place() {
-  hide(); if (!lms) return; const { P, sg, mm } = lms, lat = P[17].clone().sub(P[5]); lat.z *= .8;
+  hide(); if (!lms) { arm = null; return; } if (tick % 3 === 0) grab(); const { P, sg, mm } = lms, lat = P[17].clone().sub(P[5]); lat.z *= .8;
   // 새끼 쪽 관절이 손바닥 쪽으로 처져 있어, 손등 방향을 검지 쪽으로 되돌려야 보석이 가운데 온다
   const back = ax => v3().crossVectors(ax, lat).multiplyScalar(sg).normalize().addScaledVector(lat.clone().normalize(), -.42).normalize();
   if (S.ring !== 'none') { const [, a, b, rad] = FINGERS[S.finger], ax = P[b].clone().sub(P[a]), f = S.fit.ring, up = back(ax), n = ax.length() || 1; dirs.ring = [ax.x / n, ax.y / n, n / 100];
     if (S.finger === 'thumb') up.addScaledVector(lat.clone().normalize(), -1.1);
     const pos = P[a].clone().addScaledVector(ax, (S.finger === 'thumb' ? .45 : .58) + f.pos / 100); let r = rad;
     if (digitOf !== S.finger) { digit = null; digitOf = S.finger; }
-    if (tick % 4 === 2) { const q = measure(pos, ax, lat, mm, DIGIT); if (q && Math.abs(q.w / 2 - rad) < rad * .3) digit = ease(digit, q, .2); else if (digit) digit.c *= .97; }
-    if (digit) { shift(pos, ax, lat, digit.c * mm); r = digit.w / 2 * 1.03; }
+    if (tick % 3 === 0) { const q = measure(pos, ax, mm, DIGIT); if (q && Math.abs(q.w / 2 - rad) < rad * .3) digit = ease(digit, q, .2); else if (digit) digit.c *= .97; }
+    if (digit) { slide(pos, ax, digit.c * mm); r = digit.w / 2 * 1.03; }
     seat(rigs.ring, pos, ax, up, r * mm * f.size / 100, f.tilt); }
-  if (S.brace !== 'none') { const f = S.fit.brace, m = P[5].clone().add(P[9]).add(P[13]).add(P[17]).multiplyScalar(.25), ax = m.sub(P[0]).normalize();
-    const pos = P[0].clone().addScaledVector(ax, (-19 + f.pos * .8) * mm); let r = 30;
-    if (tick % 4 === 0) { const q = measure(pos, ax, lat, mm, WRIST); if (q) wrist = ease(wrist, q, .2); else if (wrist) wrist = { ...wrist, c: wrist.c * .97 }; }
-    if (wrist) { shift(pos, ax, lat, wrist.c * mm); r = wrist.w / 2 * 1.02; }
-    dirs.brace = [ax.x, ax.y, .8 * mm]; seat(rigs.brace, pos, ax, back(ax), r * mm * f.size / 100, f.tilt); }
+  if (S.brace !== 'none') { const f = S.fit.brace, m = P[5].clone().add(P[9]).add(P[13]).add(P[17]).multiplyScalar(.25), hand = m.sub(P[0]).normalize(), look = tick % 3 === 0;
+    if (look) { const t = forearm(P[0], hand, mm); arm = t === null ? (arm ?? 0) * .96 : (arm ?? t) + (t - (arm ?? t)) * .3; }
+    // 화면 안에서는 팔뚝을, 앞뒤 기울기는 손을 (손목이 꺾인 만큼 줄여서) 따른다
+    const z = new T.Vector3(0, 0, 1), ax = hand.clone(); ax.z *= .8; ax.normalize(); const up = back(ax).applyAxisAngle(z, arm ?? 0); ax.applyAxisAngle(z, arm ?? 0); up.addScaledVector(ax, -up.dot(ax)).normalize();
+    const pos = P[0].clone().addScaledVector(ax, (-19 + f.pos * .8) * mm), x = v3().crossVectors(up, ax), [sx, sy] = side(ax), seen = Math.hypot(x.x * sx + x.y * sy, WRIST_RATIO * (up.x * sx + up.y * sy)); let r = 30; // seen = 돌아간 손목이 화면에서 보이는 폭의 비율
+    if (look) { const q = measure(pos, ax, mm, WRIST); if (q && q.w / seen > 44 && q.w / seen < 76) wrist = ease(wrist, { c: q.c, w: q.w / seen }, .25); else if (wrist) wrist = { ...wrist, c: wrist.c * .97 }; }
+    if (wrist) { slide(pos, ax, wrist.c * mm); r = wrist.w / 2 * 1.02; }
+    // 여유가 있는 팔찌는 중력 방향으로 살짝 처진다
+    const it = rigs.brace.item, slack = /alhambra|hardwear|ancre/.test(S.brace) ? .07 : .05; it.scale.setScalar(1 + slack * .8); it.position.set(-x.y * slack * .8, -up.y * slack * .8, 0);
+    dirs.brace = [ax.x, ax.y, .8 * mm]; seat(rigs.brace, pos, ax, up, r * mm * f.size / 100, f.tilt); }
   BONES.forEach(([a, b], i) => { const o = bones[i], d = P[b].clone().sub(P[a]), n = d.length(); o.position.copy(P[a]).addScaledVector(d, .5); o.quaternion.setFromUnitVectors(new T.Vector3(0, 0, 1), d.divideScalar(n || 1)); o.scale.set(6.3 * mm, 6.3 * mm, n); o.visible = true; });
 }
 const pr = document.createElement('canvas').getContext('2d', { willReadFrequently: true }); pr.canvas.width = pr.canvas.height = 16;
@@ -147,7 +167,7 @@ const tone = [1, 1, 1], castC = new T.Color();
 function light() { if (lms) { const p = lms.P[9].clone().add(lms.P[0]).multiplyScalar(.5), q = 22 * lms.mm; pr.drawImage(src, p.x - q, -p.y - q, 2 * q, 2 * q, 0, 0, 16, 16); } else pr.drawImage(src, 0, 0, 16, 16); // 피부 밝기에 노출을 맞춘다
    const d = pr.getImageData(0, 0, 16, 16).data; const c = [0, 0, 0]; for (let i = 0; i < d.length; i++) if (i % 4 < 3) c[i % 4] += d[i] / 65280; const s = (c[0] + c[1] + c[2]) * 65280, m = s / 3 / 65280 + .01, f = .3;
   tone.forEach((t, i) => tone[i] += (T.MathUtils.clamp(1 + (c[i] / m - 1) * .3, .85, 1.15) - t) * f); castC.setRGB(...tone); setCast(castC);
-  const e = T.MathUtils.clamp(.3 + s / 768 / 255 * .85, .4, 1); R.toneMappingExposure += (e - R.toneMappingExposure) * .3; }
+  const e = T.MathUtils.clamp(.34 + s / 768 / 255 * .95, .45, 1.1); R.toneMappingExposure += (e - R.toneMappingExposure) * .3; }
 
 // ---- 그리기
 let px = 1, lastV = -1, tick = 0, lost = 0;

@@ -9,7 +9,7 @@ const STUDIO = `
     float a=atan(d.x,d.z),g=mix(.05,.34,smoothstep(-.6,.8,d.y));g*=1.-.5*smoothstep(.5,.97,d.z);
     g*=.72+.28*sin(a*3.+1.)*sin(a*7.+d.y*4.)+.25*sin(d.y*9.+a*2.); // 가구·벽의 얼룩덜룩한 명암
     vec3 c=vec3(max(g,.02))*mix(vec3(1.,.93,.86),vec3(.93,.97,1.),smoothstep(-.2,.6,d.x));
-    c=mix(c,vec3(.36,.22,.16),smoothstep(.05,-.55,d.z)*(1.-.6*smoothstep(.2,.9,d.y)));
+    c=mix(c,vec3(.34,.25,.2),smoothstep(.05,-.55,d.z)*(1.-.6*smoothstep(.2,.9,d.y)));
     vec3 w=vec3(-.55,.8,.55); // 격자창
     float win=card(d,w,vec3(0,0,-1),vec2(.62,.5),.02)*(1.-card(d,w,vec3(0,0,-1),vec2(.025,.6),.012))*(1.-card(d,w+vec3(.0,.02,.0),vec3(0,0,-1),vec2(.7,.022),.012));
     c+=vec3(6.6,6.9,7.4)*win;
@@ -23,7 +23,13 @@ const STUDIO = `
     c*=1.-.75*card(d,vec3(-.7,-.35,.85),vec3(0,1,0),vec2(.12,.5),.06);
     return c;}`;
 
-export const METALS = { yellow: ['옐로 골드', '#fbdb98'], rose: ['로즈 골드', '#f3bfa8'], white: ['화이트 골드', '#eceae6'] };
+// 필름처럼 밝은 곳은 색이 빠지며 희어지는 톤 곡선
+T.ShaderChunk.tonemapping_pars_fragment = T.ShaderChunk.tonemapping_pars_fragment.replace('vec3 CustomToneMapping( vec3 color ) { return color; }',
+  'vec3 CustomToneMapping( vec3 color ) { vec3 y=1.-exp(-1.4*toneMappingExposure*color);y=mix(y,y*y*(3.-2.*y),.5);float l=dot(y,vec3(.3,.59,.11));return mix(vec3(l),y,mix(.98,.74,smoothstep(.45,1.,l))); }');
+// 금속에 비칠 카메라 영상(작게 줄여 흐린 것). mix 0이면 스튜디오 조명만 쓴다
+export const room = { tex: { value: null }, size: { value: new T.Vector2(1, 1) }, mix: { value: 0 }, avg: { value: new T.Vector3(.5, .5, .5) } };
+
+export const METALS = { yellow: ['옐로 골드', '#fad18a'], rose: ['로즈 골드', '#f0b8a0'], white: ['화이트 골드', '#e9e7e3'] };
 // absorb: 보석 안을 지나는 빛이 흡수되는 정도(R,G,B)
 export const STONES = {
   diamond: ['다이아몬드', '#f4f8ff', [.02, .01, 0]], sapphire: ['사파이어', '#2f55d8', [1.9, 1.15, .1]],
@@ -33,7 +39,7 @@ export const metalMat = new T.MeshStandardMaterial({ metalness: 1, roughness: .0
 const darkMat = metalMat.clone(); // 홈·각인용
 const mk = c => new T.MeshStandardMaterial({ metalness: 1, roughness: .1, vertexColors: true, color: c });
 const fixed = { yellow: mk(METALS.yellow[1]), rose: mk(METALS.rose[1]), white: mk(METALS.white[1]), brown: mk('#6b4433'), steel: mk('#c9cdd3') }; // 금속 선택과 무관한 색
-export const INLAYS = { pearl: ['자개', '#f4eee6'], onyx: ['오닉스', '#121214'], malachite: ['말라카이트', '#0f7a55'], carnelian: ['카닐리언', '#b3361c'] };
+export const INLAYS = { pearl: ['자개', '#fcf8f1'], onyx: ['오닉스', '#121214'], malachite: ['말라카이트', '#0f7a55'], carnelian: ['카닐리언', '#b3361c'] };
 const inlayMat = new T.MeshPhysicalMaterial({ vertexColors: true, roughness: .3, clearcoat: 1, clearcoatRoughness: .08 });
 export const setInlay = k => { inlayMat.color.set(INLAYS[k][1]); inlayMat.iridescence = k === 'pearl' ? .7 : 0; };
 const cast = { value: new T.Color(1, 1, 1) };
@@ -43,16 +49,20 @@ export const setMetal = k => { metalMat.color.set(METALS[k][1]); darkMat.color.s
 export const setStone = k => absorb.value.set(...STONES[k][2]);
 
 // 촬영 장소의 빛 색을 금속·보석에 옅게 입힌다
-for (const m of [metalMat, darkMat, inlayMat, ...Object.values(fixed)]) m.onBeforeCompile = h => { h.uniforms.uCast = cast;
-  h.vertexShader = 'varying vec3 vO;\n' + h.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvO=position;');
-  h.fragmentShader = `uniform vec3 uCast;varying vec3 vO;
+for (const m of [metalMat, darkMat, inlayMat, ...Object.values(fixed)]) m.onBeforeCompile = h => { Object.assign(h.uniforms, { uCast: cast, uCam: room.tex, uSize: room.size, uMix: room.mix, uAvg: room.avg });
+  h.vertexShader = 'varying vec3 vO;varying vec2 vW;\n' + h.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvO=position;vW=(modelMatrix*vec4(position,1.)).xy;');
+  h.fragmentShader = `uniform vec3 uCast,uAvg;uniform sampler2D uCam;uniform vec2 uSize;uniform float uMix;varying vec3 vO;varying vec2 vW;
     float hs(vec3 p){p=fract(p*.3183+.1);p*=17.;return fract(p.x*p.y*p.z*(p.x+p.y+p.z));}
     float ns(vec3 x){vec3 i=floor(x),f=fract(x);f=f*f*(3.-2.*f);return mix(mix(mix(hs(i),hs(i+vec3(1,0,0)),f.x),mix(hs(i+vec3(0,1,0)),hs(i+vec3(1,1,0)),f.x),f.y),mix(mix(hs(i+vec3(0,0,1)),hs(i+vec3(1,0,1)),f.x),mix(hs(i+vec3(0,1,1)),hs(i+vec3(1,1,1)),f.x),f.y),f.z);}
   ` + h.fragmentShader.replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
       float smud=ns(vO*5.),scr=ns(vec3(vO.x*22.,vO.y*22.,vO.z*150.));roughnessFactor+=.10*smud*smud+.07*smoothstep(.62,.9,scr);`)
     .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
       normal=normalize(normal+.03*(vec3(ns(vO*7.),ns(vO*7.+9.),ns(vO*7.+21.))-.5)+.018*(vec3(ns(vO*38.),ns(vO*38.+5.),ns(vO*38.+13.))-.5));`)
-    .replace('#include <opaque_fragment>', 'outgoingLight*=uCast;\n#include <opaque_fragment>'); };
+    .replace('#include <opaque_fragment>', `outgoingLight*=uCast;
+      if(uMix>0.){vec3 rf=reflect(vec3(0.,0.,-1.),normal);vec2 q=vec2(vW.x/uSize.x,1.+vW.y/uSize.y)+rf.xy*vec2(uSize.y/uSize.x,1.)*(.10+.22*(1.-abs(rf.z)));
+        vec3 cam=texture2D(uCam,clamp(q,.02,.98)).rgb;
+        outgoingLight=outgoingLight*mix(vec3(1.),clamp(cam/(uAvg+.04),.35,1.7),uMix*.6)+diffuseColor.rgb*cam*uMix*.16;}
+      #include <opaque_fragment>`); };
 export const setCast = c => cast.value.copy(c);
 
 // ---- 보석: 면(plane) 목록 하나로 형상과 내부 굴절을 모두 계산한다
@@ -253,7 +263,7 @@ export function bakeAO(renderer, group) {
       for (let j = 0; j < DIRS.length; j++) { const d = DIRS[j], w = n[i] * d.x + n[i + 1] * d.y + n[i + 2] * d.z; if (w < .08) continue; const e = views[j]; t += w;
         const u = (e[0] * x + e[4] * y + e[8] * z + e[12] + R) * s | 0, v = (e[1] * x + e[5] * y + e[9] * z + e[13] + R) * s | 0, h = -(e[2] * x + e[6] * y + e[10] * z + e[14]);
         if (dep[((j / COLS | 0) * TILE + v) * W + j % COLS * TILE + u] > h - .022) a += w; }
-      const q = t ? a / t : 1; c[i] = q ** .9; c[i + 1] = q ** 1.02; c[i + 2] = q ** 1.15; } // 금끼리 되비쳐 틈은 더 붉고 진하다
+      const q = t ? a / t : 1; c[i] = q ** .95; c[i + 1] = q ** 1.0; c[i + 2] = q ** 1.06; } // 금끼리 되비쳐 틈은 더 붉고 진하다
     g.setAttribute('color', new T.BufferAttribute(c, 3)); }
   return group;
 }
@@ -264,17 +274,17 @@ export function cameraLook(R) {
   const VS = 'varying vec2 u;void main(){u=uv;gl_Position=vec4(position.xy,0.,1.);}', mk = (f, un) => new T.ShaderMaterial({ vertexShader: VS, fragmentShader: 'varying vec2 u;' + f, uniforms: un, depthTest: false, depthWrite: false, blending: T.NoBlending });
   const pick = mk('uniform sampler2D t;uniform vec2 p;void main(){vec3 c=vec3(0);for(int i=0;i<4;i++)for(int j=0;j<4;j++){vec4 s=texture2D(t,u+(vec2(i,j)-1.5)*p);c+=min(max(s.rgb-2.2,0.),4.);}gl_FragColor=vec4(c/16.,1.);}', { t: { value: null }, p: { value: new T.Vector2() } });
   const blur = mk('uniform sampler2D t;uniform vec2 p;void main(){vec3 c=vec3(0);float w=0.;for(int i=-6;i<=6;i++){float g=exp(-float(i*i)/14.);c+=texture2D(t,u+p*float(i)).rgb*g;w+=g;}gl_FragColor=vec4(c/w,1.);}', { t: { value: null }, p: { value: new T.Vector2() } });
-  const out = mk(`uniform sampler2D t,a,b;uniform float g,s;float h(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233))+s)*43758.5453);}
+  const out = mk(`uniform sampler2D t,a,b;uniform float g,s;uniform vec2 lv;float h(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233))+s)*43758.5453);}
     void main(){vec4 m=texture2D(t,u);gl_FragColor=vec4(m.a>.001?m.rgb/m.a:vec3(0),1.);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
-      vec3 c=gl_FragColor.rgb;c+=g*(vec3(h(gl_FragCoord.xy),h(gl_FragCoord.xy+7.),h(gl_FragCoord.xy+13.))-.5)*(1.2-dot(c,vec3(.33)));
+      vec3 c=lv.x+gl_FragColor.rgb*(lv.y-lv.x);c+=g*(vec3(h(gl_FragCoord.xy),h(gl_FragCoord.xy+7.),h(gl_FragCoord.xy+13.))-.5)*(1.2-dot(c,vec3(.33)));
       vec3 f=texture2D(a,u).rgb*.4+texture2D(b,u).rgb*.28;f=mix(f,vec3(dot(f,vec3(.33))),.5);f=f/(1.+f);
-      gl_FragColor=vec4(clamp(c,0.,1.)*m.a+f,max(m.a,max(f.r,max(f.g,f.b))));gl_FragColor.rgb=min(gl_FragColor.rgb,gl_FragColor.a);}`, { t: { value: main.texture }, a: { value: A[0].texture }, b: { value: C[0].texture }, g: { value: 0 }, s: { value: 0 } });
+      gl_FragColor=vec4(clamp(c,0.,1.)*m.a+f,max(m.a,max(f.r,max(f.g,f.b))));gl_FragColor.rgb=min(gl_FragColor.rgb,gl_FragColor.a);}`, { t: { value: main.texture }, a: { value: A[0].texture }, b: { value: C[0].texture }, g: { value: 0 }, lv: { value: new T.Vector2(0, 1) }, s: { value: 0 } });
   const quad = new T.Mesh(new T.PlaneGeometry(2, 2), out), S = new T.Scene(), cam = new T.Camera(), size = new T.Vector2(); quad.frustumCulled = false; S.add(quad);
   const pass = (m, rt) => { quad.material = m; R.setRenderTarget(rt); R.render(S, cam); };
   const soft = (P, k) => { for (const [i, x, y] of [[0, k, 0], [1, 0, k]]) { blur.uniforms.t.value = P[i].texture; blur.uniforms.p.value.set(x / P[0].width, y / P[0].height); pass(blur, P[1 - i]); } };
-  return (scene, camera, grain) => {
+  return (scene, camera, grain, lo = 0, hi = 1) => { out.uniforms.lv.value.set(lo, hi);
     R.getDrawingBufferSize(size); const w = size.x, h = size.y;
     if (main.width !== w || main.height !== h) { main.setSize(w, h); for (const [P, d] of [[A, 4], [C, 12]]) for (const r of P) r.setSize(Math.max(1, w / d | 0), Math.max(1, h / d | 0)); }
     R.setRenderTarget(main); R.render(scene, camera);
